@@ -1558,7 +1558,7 @@ function vPiece(b, e){
 /* ================= editeur de retouche ================= */
 var retoucheEnCours = null;      /* { photo, traces, apres } */
 function ouvreRetouche(o, apres){
-  var img = el("#retouche-img"), toile = el("#retouche-toile"), zone = el("#retouche-zone");
+  var img = el("#retouche-img"), toile = el("#retouche-toile");
   var ctx = toile.getContext("2d");
   retoucheEnCours = { photo:o, traces:(o.a || []).map(function(t){ return t.slice(); }), apres:apres };
 
@@ -1582,6 +1582,7 @@ function ouvreRetouche(o, apres){
     redessine();
   }
   function redessine(){
+    if(!retoucheEnCours) return;   /* un evenement tardif apres la fermeture */
     var r = toile.getBoundingClientRect();
     ctx.clearRect(0, 0, toile.width, toile.height);
     var nw = o.w || img.naturalWidth || 1400;
@@ -1657,7 +1658,9 @@ function fermeRetouche(){
   var r = retoucheEnCours;
   el("#retouche").classList.remove("vu");
   document.body.classList.remove("fige");
-  el("#retouche-img").src = "";          /* libere la photo pleine taille */
+  /* removeAttribute plutot que src="" : une source vide fait recharger la page
+     elle-meme comme si c'etait une image, et salit la console. */
+  el("#retouche-img").removeAttribute("src");   /* libere la photo pleine taille */
   retoucheEnCours = null;
   if(!r) return;
   var avant = JSON.stringify(r.photo.a || []);
