@@ -235,7 +235,6 @@ input:focus,select:focus,textarea:focus{background:#fff}
   .doc thead{display:table-header-group}
   .doc tr{page-break-inside:avoid;break-inside:avoid}
   .doc .piece-doc{page-break-inside:auto;break-inside:auto}
-  .doc .piece-doc h3{page-break-after:avoid;break-after:avoid}
   .doc h2{page-break-after:avoid;break-after:avoid}
   .doc .ph figure{page-break-inside:avoid;break-inside:avoid}
   /* Ossature qui repete le pied de page en bas de chaque page imprimee. Ses
@@ -260,7 +259,7 @@ input:focus,select:focus,textarea:focus{background:#fff}
 .doc tr.baisse-legere td{background:#FBF6EC}
 .doc .quand{font-size:8px;color:#444;margin-top:2px}
 .doc .annexe{page-break-before:always}
-.doc .piece-doc h3{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;background:#000;color:#fff;padding:2px 6px;margin:0 0 3px}
+.doc th.nom-piece{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;background:#000;color:#fff;padding:2px 6px;border-color:#000;text-align:left}
 .doc .ph{display:flex;gap:5px;flex-wrap:wrap;margin:4px 0 6px}
 .doc .ph figure{margin:0;width:118px}
 .doc .ph img{width:118px;height:88px;object-fit:cover;border:.6px solid #6B7480;display:block}
@@ -271,7 +270,7 @@ input:focus,select:focus,textarea:focus{background:#fff}
 .vue-photo{position:relative;display:block}
 .vue-photo svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .doc .sig-doc{display:flex;gap:14px;margin-top:8px;page-break-inside:avoid}
-.doc .sig-doc div{flex:1;border:.6px solid #6B7480;padding:5px;min-height:110px}
+.doc .sig-doc > div{flex:1;border:.6px solid #6B7480;padding:5px;min-height:110px}
 .doc .sig-doc img{max-width:100%;max-height:78px}
 .doc .mentions{margin-top:10px;font-size:8.5px;color:#333;line-height:1.4;border-top:.6px solid #6B7480;padding-top:4px}
 /* Ossature du document : une seule cellule qui porte tout le corps, plus un
@@ -721,7 +720,12 @@ function horodate(d){
   function z(n){ return (n < 10 ? "0" : "") + n; }
   return z(d.getDate()) + "/" + z(d.getMonth()+1) + "/" + d.getFullYear() + " à " + z(d.getHours()) + ":" + z(d.getMinutes());
 }
-function horoISO(iso){ if(!iso) return ""; try{ return horodate(new Date(iso)); }catch(e){ return ""; } }
+/* new Date("n'importe quoi") ne leve pas : elle rend une date invalide, qui
+   s'imprimait « NaN/NaN/NaN à NaN:NaN ». On verifie donc le resultat. */
+function horoISO(iso){
+  if(!iso) return "";
+  try{ var d = new Date(iso); return isNaN(d.getTime()) ? "" : horodate(d); }catch(e){ return ""; }
+}
 function srcPhoto(o){ return (o && o.src) ? o.src : o; }
 /* Version legere pour l'ecran, avec repli sur la photo pleine taille pour les
    constats enregistres avant l'apparition des vignettes. */
@@ -823,7 +827,24 @@ function ecarts(){
 }
 /* Le resultat est insere dans le document : il doit etre echappe, la date
    pouvant venir d'un fichier .json ouvert depuis l'exterieur. */
-function frDate(iso){ if(!iso) return "……/……/………"; var d=String(iso).split("-"); return esc(d.length<3?iso:d[2]+"/"+d[1]+"/"+d[0]); }
+/* Une date qui n'est pas au format attendu ne doit pas ressortir reordonnee
+   en « date/une/pas » : on la laisse telle quelle. */
+/* Nombre d'elements notes a la sortie dont l'etat d'entree manque : la
+   comparaison est alors impossible pour eux, et le document ne doit surtout
+   pas conclure a l'absence de degradation. */
+function sansEtatEntree(){
+  var n = 0;
+  if(S.type !== "sortie") return 0;
+  S.pieces.forEach(function(p){
+    p.elements.forEach(function(e){ if(e.etat && !e.etatEntree) n++; });
+  });
+  return n;
+}
+function frDate(iso){
+  if(!iso) return "……/……/………";
+  var t = String(iso);
+  return /^\d{4}-\d{2}-\d{2}$/.test(t) ? esc(t.slice(8,10) + "/" + t.slice(5,7) + "/" + t.slice(0,4)) : esc(t);
+}
 function get(p){ var o=S,a=p.split("."),i; for(i=0;i<a.length;i++){ if(o==null) return ""; o=o[a[i]]; } return o==null?"":o; }
 function set(p,v){ var o=S,a=p.split("."),i; for(i=0;i<a.length-1;i++) o=o[a[i]]; o[a[a.length-1]]=v; touche(); }
 
@@ -920,7 +941,11 @@ function badge(ok){
 function paquetBrouillon(){
   var e = etapes()[pas];
   var piece = (e && e.id === "piece" && S.pieces[e.i]) ? S.pieces[e.i].id : "";
-  return {v:1, pas:pas, piece:piece, quand:Date.now(), s:S};
+  /* exporte : l'etat des lieux a-t-il deja ete enregistre en .json ? Sans
+     cette information, une visite retrouvee apres un redemarrage etait tenue
+     pour enregistree, et un fichier ouvert par-dessus l'ecrasait sans la
+     moindre confirmation. */
+  return {v:1, pas:pas, piece:piece, exporte:sauvegarde, quand:Date.now(), s:S};
 }
 /* Nombre de photos, plafonne : sert seulement a savoir si le constat est encore
    assez leger pour tenir dans le stockage simple. */
@@ -1838,13 +1863,23 @@ function vFinal(b){
     re.innerHTML = "<h3>Comparaison entrée / sortie</h3>";
     var pe = document.createElement("p");
     pe.className = "note";
-    if(!ec.length){
-      pe.innerHTML = "Aucun élément noté en dessous de son état d'entrée. <strong>Aucune dégradation détectée</strong> à ce stade.";
-    } else {
+    var sansRef = sansEtatEntree();
+    var msg = "";
+    if(ec.length){
       var deg = ec.filter(function(x){ return x.delta >= 2; }).length;
-      pe.innerHTML = "<strong>" + ec.length + " élément(s)</strong> notés en dessous de leur état d'entrée, dont <strong>" + deg +
+      msg = "<strong>" + ec.length + " élément(s)</strong> notés en dessous de leur état d'entrée, dont <strong>" + deg +
         "</strong> avec un écart d'au moins deux niveaux (dégradation à justifier). Le détail figure dans le document imprimé.";
+    } else if(!sansRef){
+      msg = "Aucun élément noté en dessous de son état d'entrée. <strong>Aucune dégradation détectée</strong> à ce stade.";
     }
+    /* Sans etat d'entree, aucune conclusion n'est possible pour ces
+       elements-la : le dire plutot que de laisser croire a une absence de
+       degradation. */
+    if(sansRef){
+      msg += (msg ? " " : "") + "<strong>" + sansRef + " élément(s)</strong> ont été notés sans état d'entrée : " +
+        "la comparaison ne peut pas être faite pour ceux-là.";
+    }
+    pe.innerHTML = msg;
     re.appendChild(pe);
     b.appendChild(re);
   }
@@ -1937,23 +1972,12 @@ function vRecap(b){
   var tot = 0, fts = 0;
   S.pieces.forEach(function(x){ x.elements.forEach(function(y){ tot++; if(y.etat) fts++; }); });
   var pct = tot ? Math.round(fts / tot * 100) : 0;
-  /* Memes exigences que la validation des etapes : le bandeau annoncait
-     « Prêt à signer » sur un constat sans nom de locataire, alors que la ligne
-     « Les parties » juste en dessous affichait « à compléter ». Un constat sans
-     aucun element a relever n'est pas pret non plus. */
-  var pret = tot > 0 && pct === 100 && S.signatures.bailleur && S.signatures.locataire &&
-    S.adresse && String(S.adresse).trim() && S.bailleur.nom && String(S.bailleur.nom).trim() &&
-    S.locataires[0] && S.locataires[0].nom && String(S.locataires[0].nom).trim();
-  var hero = document.createElement("div");
-  hero.className = "hero" + (pret ? " pret" : "");
-  hero.innerHTML = '<span class="pastille grande">' + (pret ? "✅" : "📝") + "</span>" +
-    "<div><b>" + (pret ? "Prêt à signer et à éditer" : "Encore quelques points à compléter") + "</b>" +
-    "<span>" + fts + " élément(s) notés sur " + tot + " · " + S.pieces.length + " pièce(s) · " +
-    (S.signatures.bailleur && S.signatures.locataire ? "signé des deux parties" : "signatures manquantes") + "</span>" +
-    '<div class="jauge-piece plate"><div style="width:' + pct + '%"></div></div></div>';
-  b.appendChild(hero);
-  var r = document.createElement("div");
-  r.className = "recap";
+
+  /* On etablit d'abord l'etat de chaque ligne, puis le bandeau en decoule :
+     impossible desormais qu'il annonce « Prêt à signer » pendant qu'une ligne
+     juste en dessous s'affiche en rouge, ce qui arrivait avec une pièce vidée
+     de ses éléments ou aucun relevé de compteur. */
+  var lignes = [];
   t.forEach(function(e, i){
     if(e.id === "recap") return;
     var st = "", ko = false;
@@ -1967,9 +1991,24 @@ function vRecap(b){
       /* Une piece videe de tous ses elements etait comptee « faite » (0/0). */
       st = f + "/" + p.elements.length; ko = !p.elements.length || f < p.elements.length; }
     else if(e.id === "final"){ st = (S.signatures.bailleur && S.signatures.locataire) ? ((S.paraphes && S.paraphes.bailleur && S.paraphes.locataire) ? "signé et paraphé" : "signé") : "non signé"; ko = !(S.signatures.bailleur && S.signatures.locataire); }
+    lignes.push({e:e, i:i, st:st, ko:ko});
+  });
+  var pret = lignes.every(function(l){ return !l.ko; });
+
+  var hero = document.createElement("div");
+  hero.className = "hero" + (pret ? " pret" : "");
+  hero.innerHTML = '<span class="pastille grande">' + (pret ? "✅" : "📝") + "</span>" +
+    "<div><b>" + (pret ? "Prêt à signer et à éditer" : "Encore quelques points à compléter") + "</b>" +
+    "<span>" + fts + " élément(s) notés sur " + tot + " · " + S.pieces.length + " pièce(s) · " +
+    (S.signatures.bailleur && S.signatures.locataire ? "signé des deux parties" : "signatures manquantes") + "</span>" +
+    '<div class="jauge-piece plate"><div style="width:' + pct + '%"></div></div></div>';
+  b.appendChild(hero);
+  var r = document.createElement("div");
+  r.className = "recap";
+  lignes.forEach(function(l){
     var x = document.createElement("button");
-    x.innerHTML = past(e.ic || "📋", true) + '<span>' + esc(e.titre) + '</span><span class="st' + (ko ? " ko" : "") + '">' + esc(st) + '</span>';
-    x.addEventListener("click", function(){ allerA(i); });
+    x.innerHTML = past(l.e.ic || "📋", true) + '<span>' + esc(l.e.titre) + '</span><span class="st' + (l.ko ? " ko" : "") + '">' + esc(l.st) + '</span>';
+    x.addEventListener("click", function(){ allerA(l.i); });
     r.appendChild(x);
   });
   b.appendChild(r);
@@ -2057,8 +2096,7 @@ function charger(txt){
     S = o;
     if(attenteSortie){
       attenteSortie = false;
-      if(S.type === "entree"){ basculeSortie(); }
-      else {
+      if(S.type === "sortie"){
         /* Ce fichier est deja une sortie : ses signatures et ses paraphes ont
            ete recueillis pour un AUTRE constat. Les reprendre ferait porter au
            document des signatures que personne n'a donnees pour celui-ci. */
@@ -2069,6 +2107,11 @@ function charger(txt){
         setTimeout(function(){
           signale("Ce fichier est déjà un état des lieux de sortie : les signatures qu'il portait n'ont pas été reprises.");
         }, 600);
+      } else {
+        /* Tout le reste — une entree, ou un fichier au type absent ou
+           inconnu — est repris comme une entree : c'est le seul traitement
+           qui reporte les etats releves en reference et vide les notes. */
+        basculeSortie();
       }
     }
     allerA(0);
@@ -2133,15 +2176,26 @@ function docHTML(emp){
     '<tr><td>Logement</td><td>' + joint([S.typeLogement, S.surface ? S.surface + " m²" : "", S.etage, S.meuble === "oui" ? "meublé" : "non meublé"]) + '</td></tr>' +
     '<tr><td>Adresse</td><td>' + joint([S.adresse, S.ville], ", ") + '</td></tr>' +
     '<tr><td>Bailleur</td><td>' + joint([S.bailleur.nom, S.bailleur.adresse, S.bailleur.contact]) + '</td></tr>';
-  S.locataires.forEach(function(l, i){
-    h += '<tr><td>Locataire' + (S.locataires.length > 1 ? " " + (i+1) : "") + '</td><td>' + joint([l.nom, l.adresse, l.contact]) + '</td></tr>';
+  /* Un locataire ajoute par erreur et laisse vide produisait une ligne sans
+     rien dedans ; le bloc de signature, lui, le filtrait deja. */
+  var locs = S.locataires.filter(function(l){ return l.nom && String(l.nom).trim(); });
+  locs.forEach(function(l, i){
+    h += '<tr><td>Locataire' + (locs.length > 1 ? " " + (i+1) : "") + '</td><td>' + joint([l.nom, l.adresse, l.contact]) + '</td></tr>';
   });
   h += '<tr><td>Présents au constat</td><td>' + esc(S.presents) + '</td></tr></table>';
 
-  h += '<h2>2. Relevés de compteurs</h2><table><thead><tr><th>Compteur</th><th>N° / PDL</th>' + (sortie ? "<th>Index à l'entrée</th>" : "") + '<th>Index relevé</th></tr></thead><tbody>';
+  h += '<h2>2. Relevés de compteurs</h2>';
+  if(!S.compteurs.length){
+    h += "<p>Aucun compteur relevé.</p>";     /* plutot qu'un tableau sans ligne */
+  } else {
+  h += '<table><thead><tr><th>Compteur</th><th>N° / PDL</th>' + (sortie ? "<th>Index à l'entrée</th>" : "") + '<th>Index relevé</th></tr></thead><tbody>';
   /* Une unite seule (« kWh ») dans une case ferait croire a un releve effectue :
      une case non renseignee doit rester vide. */
-  function releve(v, unite){ v = (v == null ? "" : String(v)).trim(); return v ? esc(v) + " " + esc(unite) : ""; }
+  function releve(v, unite){
+    v = (v == null ? "" : String(v)).trim();
+    if(!v) return "";
+    return unite ? esc(v) + " " + esc(unite) : esc(v);   /* pas d'espace sans unite */
+  }
   S.compteurs.forEach(function(c){
     h += "<tr><td>" + esc(c.libelle) + "</td><td>" + esc(c.numero) + "</td>" +
       (sortie ? "<td>" + releve(c.indexEntree, c.unite) + "</td>" : "") +
@@ -2152,7 +2206,8 @@ function docHTML(emp){
         "<td>" + releve(c.index2, c.unite) + "</td></tr>";
     }
   });
-  h += "</table>";
+  h += "</tbody></table>";
+  }
 
   h += "<h2>3. Clés et moyens d'accès</h2><table><thead><tr><th>Désignation</th><th>Nombre</th><th>Observations</th></tr></thead><tbody>";
   S.cles.forEach(function(c){ h += "<tr><td>" + esc(c.designation) + "</td><td>" + esc(c.nombre) + "</td><td>" + esc(c.commentaire) + "</td></tr>"; });
@@ -2160,7 +2215,12 @@ function docHTML(emp){
 
   h += "<h2>4. Description pièce par pièce</h2>";
   S.pieces.forEach(function(p){
-    h += '<div class="piece-doc"><h3>' + esc(p.nom) + '</h3><table><thead><tr><th style="width:26%">Élément</th>' +
+    /* Le nom de la piece est place dans l'en-tete du tableau : celui-ci se
+       repete en haut de chaque page, on sait donc toujours de quelle piece il
+       s'agit quand un long tableau se poursuit page suivante. */
+    h += '<div class="piece-doc"><table><thead>' +
+      '<tr><th class="nom-piece" colspan="' + (sortie ? 5 : 4) + '">' + esc(p.nom) + '</th></tr>' +
+      '<tr><th style="width:26%">Élément</th>' +
       (sortie ? '<th style="width:14%">État à l\'entrée</th>' : "") +
       '<th style="width:7%">Nb</th><th style="width:13%">État constaté</th><th>Observations</th></tr></thead><tbody>';
     p.elements.forEach(function(e){
@@ -2198,8 +2258,14 @@ function docHTML(emp){
     ns++;
     var ec = ecarts();
     h += "<h2>" + ns + ". Comparaison entrée / sortie</h2>";
+    var sansRef = sansEtatEntree();
+    if(sansRef){
+      h += "<p><strong>" + sansRef + " élément(s)</strong> ont été relevés sans que leur état à l'entrée soit renseigné : " +
+        "la comparaison ne peut pas être établie pour ceux-là. Ils figurent avec la mention «\u00a0—\u00a0» en colonne « État à l'entrée ».</p>";
+    }
     if(!ec.length){
-      h += "<p>Aucun élément n'a été relevé dans un état inférieur à celui constaté à l'entrée.</p>";
+      h += "<p>" + (sansRef ? "Parmi les éléments dont l'état d'entrée est connu, aucun" : "Aucun élément") +
+        " n'a été relevé dans un état inférieur à celui constaté à l'entrée.</p>";
     } else {
       h += '<table><thead><tr><th>Pièce</th><th>Élément</th><th>À l\'entrée</th><th>À la sortie</th><th>Lecture</th></tr></thead><tbody>';
       ec.forEach(function(x){
@@ -2294,16 +2360,26 @@ var titreOrigine = document.title;
 function imprimer(){
   if(enImpression) return;                 /* une impression est deja engagee */
   enImpression = true;
+  /* Filet : si le calcul de l'empreinte n'aboutissait jamais, le bouton
+     resterait inutilisable. */
+  setTimeout(function(){
+    if(enImpression){ document.title = titreOrigine; enImpression = false; el("#impression").innerHTML = ""; }
+  }, 20000);
   empreinte(function(emp){
     el("#impression").innerHTML = docHTML(emp);
     document.title = nomDoc();
+    function termineImpression(){
+      if(!enImpression) return;
+      document.title = titreOrigine;
+      enImpression = false;
+      el("#impression").innerHTML = "";     /* libere le document et ses photos */
+    }
     setTimeout(function(){
-      window.print();
-      setTimeout(function(){
-        document.title = titreOrigine;
-        enImpression = false;
-        el("#impression").innerHTML = "";   /* libere le document et ses photos */
-      }, 1500);
+      /* Si l'impression echoue — certaines tablettes la refusent — le menage
+         doit avoir lieu quand meme, sinon « Terminer » reste bloque pour le
+         reste de la visite et n'enregistre meme plus le fichier. */
+      try{ window.print(); }
+      finally{ setTimeout(termineImpression, 1500); }
     }, 120);
   });
 }
@@ -2462,6 +2538,17 @@ function repare(o){
   o.compteurs = objets(o.compteurs);
   o.cles = objets(o.cles);
   o.pieces = objets(o.pieces);
+  /* Un type inconnu faisait afficher « SORTIE » dans le bandeau alors que le
+     document imprimait « entrée » : on ne garde que les deux valeurs admises. */
+  if(o.type !== "entree" && o.type !== "sortie") o.type = "";
+  /* Les etats servent de cle dans NOM_ETAT et RANG, de simples objets : une
+     valeur comme « constructor » renvoyait la propriete heritee et imprimait
+     du code natif dans la colonne des etats, en faussant les ecarts. */
+  function etatValide(v){ return Object.prototype.hasOwnProperty.call(NOM_ETAT, v) ? v : ""; }
+  ["bailleur", "locataire"].forEach(function(k){
+    var d = new Date(o.horodatage[k]);
+    if(!o.horodatage[k] || isNaN(d.getTime())) o.horodatage[k] = "";
+  });
   if(!o.date) o.date = new Date().toISOString().slice(0,10);
   if(!o.faitLe) o.faitLe = o.date;
   o.pieces.forEach(function(p){
@@ -2473,6 +2560,8 @@ function repare(o){
     p.elements = objets(p.elements);
     p.elements.forEach(function(e){
       if(typeof e.nom !== "string" || !e.nom) e.nom = "Élément";
+      e.etat = etatValide(e.etat);
+      e.etatEntree = etatValide(e.etatEntree);
       if(!Array.isArray(e.photos)) e.photos = [];
       /* Annotations : on ne garde que des suites de nombres par paires. */
       e.photos.forEach(nettoieTraces);
@@ -2497,7 +2586,12 @@ function repare(o){
         var v = repare(o);
         if(v){
           S = v;
-          sauvegarde = true;
+          /* On retrouve l'etat reel : une visite jamais exportee en .json
+             reste « non enregistree » apres la reprise, donc protegee par la
+             confirmation a l'ouverture d'un fichier. Un brouillon anterieur a
+             cette information est traite comme non exporte, dans le sens
+             prudent. */
+          sauvegarde = !!(r && r.exporte);
           var etp = etapes();
           var np = (r && typeof r.pas === "number") ? r.pas : 0;
           pas = Math.max(0, Math.min(np, etp.length - 1));
