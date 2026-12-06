@@ -144,6 +144,7 @@ input:focus,select:focus,textarea:focus{background:#fff}
 .photo-btn input{display:none}
 .photos{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}
 .photo{position:relative;width:78px;height:78px;border:1px solid var(--trait);border-radius:3px;overflow:hidden}
+.photo .vue-photo{width:100%;height:100%}
 .photo img{width:100%;height:100%;object-fit:cover;display:block}
 .photo button{position:absolute;top:2px;right:2px;background:rgba(255,255,255,.92);border:1px solid var(--trait);border-radius:3px;line-height:1;padding:2px 5px;color:var(--mauvais);font-weight:700;font-size:12px}
 
@@ -264,6 +265,11 @@ input:focus,select:focus,textarea:focus{background:#fff}
 .doc .ph figure{margin:0;width:118px}
 .doc .ph img{width:118px;height:88px;object-fit:cover;border:.6px solid #6B7480;display:block}
 .doc .ph figcaption{font-size:7.5px;line-height:1.25;padding-top:1px}
+/* Annotations : un calque vectoriel pose sur la photo. « slice » reproduit
+   exactement le cadrage de object-fit:cover de l'image, les traces restent
+   donc alignes quelles que soient la taille d'affichage et les proportions. */
+.vue-photo{position:relative;display:block}
+.vue-photo svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .doc .sig-doc{display:flex;gap:14px;margin-top:8px;page-break-inside:avoid}
 .doc .sig-doc div{flex:1;border:.6px solid #6B7480;padding:5px;min-height:110px}
 .doc .sig-doc img{max-width:100%;max-height:78px}
@@ -493,6 +499,15 @@ body.fige{overflow:hidden}
 .apercu-barre button:hover{background:rgba(255,255,255,.12)}
 .apercu-barre button.ok{background:linear-gradient(180deg,#5C3AA0,#4B2E83);border-color:transparent}
 .apercu-corps{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:18px 14px 40px}
+
+/* ===== retouche d'une photo : entourer ce qui pose probleme ===== */
+.retouche{position:fixed;inset:0;z-index:70;background:#0C1423;display:none;flex-direction:column}
+.retouche.vu{display:flex;animation:fondu .18s ease}
+.retouche-corps{flex:1;display:flex;padding:10px;min-height:0}
+.retouche-zone{position:relative;flex:1;min-height:0;touch-action:none}
+.retouche-zone img{display:block;width:100%;height:100%;object-fit:contain}
+.retouche-zone canvas{position:absolute;cursor:crosshair;touch-action:none}
+.retouche-aide{color:#9DB0CC;text-align:center;font-size:12.5px;padding:0 14px 10px;flex:none}
 .doc.feuille{background:#fff;max-width:800px;margin:0 auto;padding:26px 24px;border-radius:6px;
   box-shadow:0 30px 60px -30px rgba(0,0,0,.7);font-size:13px}
 @media(min-width:760px){.doc.feuille{padding:38px 42px;font-size:13.5px}}
@@ -561,6 +576,21 @@ body.fige{overflow:hidden}
 </div>
 
 <div id="impression" class="doc"></div>
+<div class="retouche" id="retouche" role="dialog" aria-modal="true" aria-label="Retoucher la photo">
+  <div class="apercu-barre">
+    <button id="retouche-annuler">↶ Annuler</button>
+    <button id="retouche-vider">Tout effacer</button>
+    <span>Entoure ce qui pose problème</span>
+    <button id="retouche-ok" class="ok">Terminé</button>
+  </div>
+  <div class="retouche-corps">
+    <div class="retouche-zone" id="retouche-zone">
+      <img id="retouche-img" alt="">
+      <canvas id="retouche-toile"></canvas>
+    </div>
+  </div>
+  <p class="retouche-aide">Dessine directement sur la photo avec le doigt ou le stylet. La photo d'origine n'est pas modifiée : les tracés restent effaçables à tout moment.</p>
+</div>
 <input type="file" id="fichier-json" accept=".json" style="display:none">
 
 <script>
@@ -706,6 +736,67 @@ function srcImg(v){
   return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]*$/.test(v) ? esc(v) : "";
 }
 function tsPhoto(o){ return (o && o.t) ? horoISO(o.t) : ""; }
+
+/* ================= annotations sur les photos =================
+   Les traces sont conservees en coordonnees de la photo d'origine, sous forme
+   de listes de points. La photo elle-meme n'est jamais retouchee : c'est une
+   piece a conviction, elle doit rester telle qu'elle a ete prise. A
+   l'affichage comme a l'impression, les traces sont posees par-dessus sous
+   forme de dessin vectoriel : net a toutes les tailles, quelques centaines
+   d'octets dans le fichier, et effacables a tout moment. */
+function epaisTrace(o){
+  var w = Number(o && o.w), h = Number(o && o.h);
+  if(!isFinite(w) || w <= 0) w = 1400;
+  if(!isFinite(h) || h <= 0) h = 1050;
+  return Math.max(3, Math.round(Math.max(w, h) / 170));
+}
+/* Calque des annotations, ou "" si la photo n'en porte pas. « slice »
+   reproduit le cadrage de object-fit:cover applique a l'image dessous. */
+function calqueTraces(o){
+  if(!o || !o.a || !o.a.length) return "";
+  /* Les coordonnees peuvent venir d'un fichier .json fourni par l'autre
+     partie : on n'injecte dans le SVG que des nombres finis. */
+  function nb(v){ v = Number(v); return isFinite(v) ? Math.round(v) : null; }
+  var w = nb(o.w) || 1400, h = nb(o.h) || 1050, e = epaisTrace(o), d = "";
+  o.a.forEach(function(t){
+    if(!t || !t.length || t.length < 4) return;
+    var pts = [];
+    for(var i = 0; i + 1 < t.length; i += 2){
+      var x = nb(t[i]), y = nb(t[i+1]);
+      if(x === null || y === null) return;
+      pts.push(x + "," + y);
+    }
+    if(pts.length > 1) d += '<polyline points="' + pts.join(" ") + '"/>';
+  });
+  if(!d) return "";
+  /* Double trace : un lisere blanc dessous, le rouge dessus, pour rester
+     lisible aussi bien sur un mur clair que dans un angle sombre. */
+  return '<svg viewBox="0 0 ' + w + " " + h + '" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
+    '<g fill="none" stroke-linecap="round" stroke-linejoin="round">' +
+    '<g stroke="#FFFFFF" stroke-opacity=".85" stroke-width="' + Math.round(e * 1.9) + '">' + d + '</g>' +
+    '<g stroke="#E0211A" stroke-width="' + e + '">' + d + '</g>' +
+    "</g></svg>";
+}
+/* Remet d'aplomb les annotations venues d'un fichier : uniquement des suites
+   de nombres finis, par paires, et au moins deux points par trace. */
+function nettoieTraces(o){
+  if(!o || typeof o !== "object") return;
+  if(!Array.isArray(o.a)){ delete o.a; return; }
+  o.a = o.a.map(function(t){
+    if(!Array.isArray(t)) return [];
+    var s = [];
+    for(var i = 0; i + 1 < t.length; i += 2){
+      var x = Number(t[i]), y = Number(t[i+1]);
+      if(isFinite(x) && isFinite(y)) s.push(Math.round(x), Math.round(y));
+    }
+    return s;
+  }).filter(function(t){ return t.length >= 4; });
+  if(!o.a.length) delete o.a;
+  var w = Number(o.w), h = Number(o.h);
+  if(!isFinite(w) || w <= 0) delete o.w;
+  if(!isFinite(h) || h <= 0) delete o.h;
+}
+
 function empreinte(cb){
   var txt = JSON.stringify(S);
   try{
@@ -1464,6 +1555,118 @@ function vPiece(b, e){
   b.appendChild(o);
 }
 
+/* ================= editeur de retouche ================= */
+var retoucheEnCours = null;      /* { photo, traces, apres } */
+function ouvreRetouche(o, apres){
+  var img = el("#retouche-img"), toile = el("#retouche-toile"), zone = el("#retouche-zone");
+  var ctx = toile.getContext("2d");
+  retoucheEnCours = { photo:o, traces:(o.a || []).map(function(t){ return t.slice(); }), apres:apres };
+
+  function dimensionne(){
+    /* L'image est affichee en « contain » : elle ne remplit pas forcement sa
+       boite. On calcule le rectangle reellement occupe et on y pose la toile,
+       sinon les traces seraient decales par rapport a la photo. */
+    var r = img.getBoundingClientRect();
+    var nw = o.w || img.naturalWidth, nh = o.h || img.naturalHeight;
+    if(!r.width || !r.height || !nw || !nh) return;
+    var s = Math.min(r.width / nw, r.height / nh);
+    var dw = nw * s, dh = nh * s;
+    toile.style.left = Math.round((r.width - dw) / 2) + "px";
+    toile.style.top = Math.round((r.height - dh) / 2) + "px";
+    toile.style.width = Math.round(dw) + "px";
+    toile.style.height = Math.round(dh) + "px";
+    var dpr = window.devicePixelRatio || 1;
+    toile.width = Math.round(dw * dpr);
+    toile.height = Math.round(dh * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    redessine();
+  }
+  function redessine(){
+    var r = toile.getBoundingClientRect();
+    ctx.clearRect(0, 0, toile.width, toile.height);
+    var nw = o.w || img.naturalWidth || 1400;
+    var e = epaisTrace(o) / nw * r.width;
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    retoucheEnCours.traces.forEach(function(t){
+      if(t.length < 4) return;
+      [["rgba(255,255,255,.85)", e * 1.9], ["#E0211A", e]].forEach(function(st){
+        ctx.strokeStyle = st[0]; ctx.lineWidth = Math.max(1, st[1]);
+        ctx.beginPath();
+        for(var i = 0; i + 1 < t.length; i += 2){
+          var x = t[i] / nw * r.width;
+          var y = t[i+1] / (o.h || img.naturalHeight || 1050) * r.height;
+          if(i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      });
+    });
+  }
+  function pointPhoto(ev){
+    var r = toile.getBoundingClientRect();
+    var x = (ev.clientX - r.left) / r.width * (o.w || img.naturalWidth || 1400);
+    var y = (ev.clientY - r.top) / r.height * (o.h || img.naturalHeight || 1050);
+    return [Math.round(x), Math.round(y)];
+  }
+  var trace = null;
+  function debut(ev){
+    ev.preventDefault();
+    try{ toile.setPointerCapture(ev.pointerId); }catch(e){}
+    var p = pointPhoto(ev);
+    trace = [p[0], p[1]];
+    retoucheEnCours.traces.push(trace);
+    redessine();
+  }
+  function suite(ev){
+    if(!trace) return;
+    ev.preventDefault();
+    var p = pointPhoto(ev);
+    /* on ne retient un point que s'il apporte quelque chose : le fichier
+       reste leger et le trace garde la meme allure */
+    var n = trace.length;
+    if(Math.abs(p[0] - trace[n-2]) + Math.abs(p[1] - trace[n-1]) < 6) return;
+    trace.push(p[0], p[1]);
+    redessine();
+  }
+  function fin(){
+    if(!trace) return;
+    if(trace.length < 4) retoucheEnCours.traces.pop();   /* simple tapotement */
+    trace = null;
+    redessine();
+  }
+  toile.onpointerdown = debut;
+  toile.onpointermove = suite;
+  toile.onpointerup = fin;
+  toile.onpointercancel = fin;
+  toile.onpointerleave = fin;
+
+  el("#retouche-annuler").onclick = function(){ retoucheEnCours.traces.pop(); redessine(); };
+  el("#retouche-vider").onclick = function(){ retoucheEnCours.traces = []; redessine(); };
+  el("#retouche-ok").onclick = fermeRetouche;
+
+  retoucheEnCours.dimensionne = dimensionne;
+  img.onload = function(){
+    if(!o.w || !o.h){ o.w = img.naturalWidth; o.h = img.naturalHeight; }
+    dimensionne();
+  };
+  img.src = srcPhoto(o);                 /* la pleine taille : on vise juste */
+  el("#retouche").classList.add("vu");
+  document.body.classList.add("fige");
+  if(img.complete) { if(!o.w || !o.h){ o.w = img.naturalWidth; o.h = img.naturalHeight; } dimensionne(); }
+}
+function fermeRetouche(){
+  var r = retoucheEnCours;
+  el("#retouche").classList.remove("vu");
+  document.body.classList.remove("fige");
+  el("#retouche-img").src = "";          /* libere la photo pleine taille */
+  retoucheEnCours = null;
+  if(!r) return;
+  var avant = JSON.stringify(r.photo.a || []);
+  r.photo.a = r.traces.filter(function(t){ return t.length >= 4; });
+  if(!r.photo.a.length) delete r.photo.a;
+  if(JSON.stringify(r.photo.a || []) !== avant) touche();
+  if(r.apres) r.apres();
+}
+
 function dessinePhotos(box, cible){
   box.innerHTML = "";
   (cible.photos || []).forEach(function(o, k){
@@ -1473,10 +1676,20 @@ function dessinePhotos(box, cible){
        l'affichage de la piece ne se fige pas quand elle en compte plusieurs.
        (Un report facon loading="lazy" serait sans effet : les photos sont
        integrees au document, il n'y a aucun telechargement a retarder.) */
-    c.innerHTML = '<img alt="" decoding="async"><button title="Supprimer">✕</button><span class="ts"></span>';
+    c.innerHTML = '<span class="vue-photo"><img alt="" decoding="async"></span>' +
+      '<button title="Supprimer">✕</button><span class="ts"></span>';
     el("img", c).src = vignettePhoto(o);
+    el(".vue-photo", c).insertAdjacentHTML("beforeend", calqueTraces(o));
     el(".ts", c).textContent = tsPhoto(o);
-    el("button", c).addEventListener("click", function(){ cible.photos.splice(k,1); dessinePhotos(box, cible); touche(); });
+    /* Toucher la vignette ouvre la retouche : entourer un defaut directement
+       sur la photo vaut mieux qu'une description dans les observations. */
+    c.addEventListener("click", function(){
+      ouvreRetouche(o, function(){ dessinePhotos(box, cible); });
+    });
+    el("button", c).addEventListener("click", function(ev){
+      ev.stopPropagation();
+      cible.photos.splice(k,1); dessinePhotos(box, cible); touche();
+    });
     box.appendChild(c);
   });
 }
@@ -1543,7 +1756,9 @@ function traitePhoto(f, legende, cb){
         c.fillText(legende, cv.width - taille * 0.7, cv.height - bande / 2);
         c.textAlign = "left";
       }
-      o = {src:cv.toDataURL("image/jpeg", 0.7), t:d.toISOString(), l:legende || ""};
+      /* w et h : dimensions reelles de la photo. Elles servent de repere aux
+         annotations, qui sont stockees dans ce systeme de coordonnees. */
+      o = {src:cv.toDataURL("image/jpeg", 0.7), t:d.toISOString(), l:legende || "", w:cv.width, h:cv.height};
       /* Vignette destinee au seul affichage a l'ecran. Montrer la photo pleine
          taille dans une case de 78 px oblige le navigateur a garder en memoire
          une image decodee enorme ; comme chaque changement d'etape repeint ces
@@ -1965,12 +2180,12 @@ function docHTML(emp){
     p.elements.forEach(function(e){
       (e.photos || []).forEach(function(o){
         var s = srcImg(srcPhoto(o));
-        if(s) g += '<figure><img src="' + s + '" alt=""><figcaption>' + esc(p.nom) + " — " + esc(e.nom) + "<br>" + esc(tsPhoto(o)) + "</figcaption></figure>";
+        if(s) g += '<figure><span class="vue-photo"><img src="' + s + '" alt="">' + calqueTraces(o) + '</span><figcaption>' + esc(p.nom) + " — " + esc(e.nom) + "<br>" + esc(tsPhoto(o)) + "</figcaption></figure>";
       });
     });
     (p.photos || []).forEach(function(o){
       var s = srcImg(srcPhoto(o));
-      if(s) g += '<figure><img src="' + s + '" alt=""><figcaption>' + esc(p.nom) + "<br>" + esc(tsPhoto(o)) + "</figcaption></figure>";
+      if(s) g += '<figure><span class="vue-photo"><img src="' + s + '" alt="">' + calqueTraces(o) + '</span><figcaption>' + esc(p.nom) + "<br>" + esc(tsPhoto(o)) + "</figcaption></figure>";
     });
     if(g) h += '<div class="ph">' + g + "</div>";
     h += "</div>";
@@ -2150,6 +2365,14 @@ if(window.visualViewport){
 }
 window.addEventListener("resize", ajusteBas);
 window.addEventListener("orientationchange", ajusteBas);
+/* La retouche en cours doit suivre une rotation d'ecran : la photo change de
+   taille, la toile doit se replacer dessus. */
+window.addEventListener("resize", function(){
+  if(retoucheEnCours && retoucheEnCours.dimensionne){
+    clearTimeout(window.__hRet);
+    window.__hRet = setTimeout(retoucheEnCours.dimensionne, 200);
+  }
+});
 /* Quand un champ prend le focus, le clavier s'ouvre : on replace la barre et
    on amene le champ dans la zone visible. */
 document.addEventListener("focusin", function(ev){
@@ -2173,7 +2396,10 @@ document.addEventListener("focusout", function(){ setTimeout(ajusteBas, 100); })
 /* ================= navigation et menu ================= */
 el("#apercu-fermer").addEventListener("click", fermeApercu);
 el("#apercu-ok").addEventListener("click", function(){ fermeApercu(); setTimeout(terminer, 150); });
-document.addEventListener("keydown", function(e){ if(e.key === "Escape") fermeApercu(); });
+document.addEventListener("keydown", function(e){
+  if(e.key !== "Escape") return;
+  if(retoucheEnCours) fermeRetouche(); else fermeApercu();
+});
 el("#btn-suivant").addEventListener("click", suivant);
 el("#btn-retour").addEventListener("click", function(){ allerA(pas-1); });
 el("#menu-btn").addEventListener("click", function(e){ e.stopPropagation(); el("#menu").classList.toggle("ouvert"); });
@@ -2240,10 +2466,13 @@ function repare(o){
     if(typeof p.nom !== "string" || !p.nom) p.nom = p.type;
     if(!Array.isArray(p.elements)) p.elements = [];
     if(!Array.isArray(p.photos)) p.photos = [];
+    p.photos.forEach(nettoieTraces);
     p.elements = objets(p.elements);
     p.elements.forEach(function(e){
       if(typeof e.nom !== "string" || !e.nom) e.nom = "Élément";
       if(!Array.isArray(e.photos)) e.photos = [];
+      /* Annotations : on ne garde que des suites de nombres par paires. */
+      e.photos.forEach(nettoieTraces);
     });
   });
   /* Remet aussi en ordre les etats des lieux enregistres avant ce classement. */
